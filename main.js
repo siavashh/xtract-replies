@@ -1,4 +1,60 @@
 (function () {
+  const SELECTORS = {
+    // Timeline & post containers (new design + legacy fallbacks)
+    primaryColumn: ['div[data-testid="primaryColumn"]', "main"],
+    postArticleLegacy: 'article[role="article"]',
+    postArticle: "article",
+    embeddedPost: '[data-slot="embedded-tweet-frame"]',
+    cell: 'div[data-testid="cellInnerDiv"], main ul > li',
+
+    // Header action group anchors (new design -> legacy fallbacks)
+    grokButtonPrimary: 'button[aria-label="Explain this post"]',
+    grokIcon: 'svg[data-icon="icon-logo-grok"]',
+    grokButtonLegacy: 'button[aria-label="Grok actions"]',
+    moreButton: [
+      'button[data-slot="xds-menu-trigger"][aria-label="More"]',
+      'button[aria-label="More"]',
+      '[data-testid="caret"]',
+    ],
+
+    // Author & metadata
+    userNameLegacy: '[data-testid="User-Name"]',
+    userNameDisplayLegacy: '[data-testid="User-Name"] a div[dir="ltr"] span',
+    userNameHandleLegacy:
+      '[data-testid="User-Name"] a[href*="/"][role="link"] span',
+    profileLink: 'a[href^="/"]',
+
+    // Post body
+    tweetText: ['[data-testid="tweetText"]', 'div[lang][dir="auto"]', "div[lang]"],
+
+    // Timestamps & permalinks
+    timeLinkLegacy: 'a[role="link"] time, a time[datetime]',
+    statusLink: 'a[href*="/status/"]',
+
+    // Engagement stats
+    statsGroup: '[role="group"]',
+    engagementReply: [
+      '[data-engagement-action="reply"] button',
+      '[data-testid="reply"]',
+    ],
+    engagementLike: [
+      '[data-engagement-action="like"] button',
+      '[data-testid="like"]',
+      '[data-testid="unlike"]',
+    ],
+    engagementViews: ['[data-engagement-action="generic"] button'],
+    legacyCount: '[data-testid="app-text-transition-container"] span',
+    legacyViews: '[data-testid="app-text-transition-container"]',
+
+    // Hidden / additional reply expanders
+    clickable: 'button, div[role="button"], article[role="article"], article',
+  };
+
+  const STYLE_ID = "xtract-replies-style";
+  const BUTTON_CLASS = "xtract-replies-btn";
+  const WRAP_CLASS = "xtract-replies-wrap";
+  const TWITTER_EPOCH_MS = 1288834974657n;
+
   let isLoading = false;
   let extracting = false;
   let dead = false;
@@ -12,6 +68,51 @@
     }
   }
 
+  function ensureStyles() {
+    if (document.getElementById(STYLE_ID)) return;
+    const style = document.createElement("style");
+    style.id = STYLE_ID;
+    style.textContent = `
+      .${WRAP_CLASS} {
+        display: inline-flex;
+        align-items: center;
+        flex-shrink: 0;
+      }
+      .${BUTTON_CLASS} {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 32px;
+        height: 32px;
+        min-width: 32px;
+        padding: 0;
+        margin: -8px 0;
+        border: none;
+        border-radius: 9999px;
+        background: transparent;
+        cursor: pointer;
+        flex-shrink: 0;
+        transition: background-color 0.2s ease;
+      }
+      .${BUTTON_CLASS}:hover {
+        background-color: rgba(128, 128, 128, 0.16);
+      }
+      .${BUTTON_CLASS}:active {
+        background-color: rgba(128, 128, 128, 0.24);
+      }
+      .${BUTTON_CLASS} img {
+        width: 16px;
+        height: 16px;
+        display: block;
+        transition: transform 0.2s ease;
+      }
+      .${BUTTON_CLASS}:hover img {
+        transform: scale(1.1);
+      }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+  }
+
   function teardown() {
     if (dead) return;
     dead = true;
@@ -21,11 +122,13 @@
       observer.disconnect();
       observer = null;
     }
-    document.querySelectorAll(".xtract-replies-btn").forEach((btn) => {
-      const wrap = btn.closest(".xtract-replies-wrap");
+    document.querySelectorAll(`.${BUTTON_CLASS}`).forEach((btn) => {
+      const wrap = btn.closest(`.${WRAP_CLASS}`);
       if (wrap) wrap.remove();
       else btn.remove();
     });
+    const style = document.getElementById(STYLE_ID);
+    if (style) style.remove();
   }
 
   function sendRuntimeMessage(payload) {
@@ -42,49 +145,130 @@
     }
   }
 
-  // Utility to wait for an element to appear
-  function waitForElement(selector, timeout = 10000) {
-    return new Promise((resolve, reject) => {
-      const interval = 100;
-      let elapsed = 0;
-      const check = () => {
-        const el = document.querySelector(selector);
-        if (el) return resolve(el);
-        elapsed += interval;
-        if (elapsed >= timeout) return reject("Element not found: " + selector);
-        setTimeout(check, interval);
-      };
-      check();
-    });
+  function isInsideEmbeddedPost(el, root) {
+    if (!el || el === root) return false;
+    let cur = el.parentElement;
+    while (cur && cur !== root) {
+      if (cur.matches(SELECTORS.embeddedPost) || cur.tagName === "ARTICLE") {
+        return true;
+      }
+      cur = cur.parentElement;
+    }
+    return false;
   }
 
-  // Find Grok button for the main post only
+  function queryOwn(root, selector) {
+    const matches = root.querySelectorAll(selector);
+    for (const el of matches) {
+      if (!isInsideEmbeddedPost(el, root)) return el;
+    }
+    return null;
+  }
+
+  function queryOwnAll(root, selector) {
+    return Array.from(root.querySelectorAll(selector)).filter(
+      (el) => !isInsideEmbeddedPost(el, root)
+    );
+  }
+
+  function queryOwnFirst(root, selectors) {
+    for (const selector of selectors) {
+      const el = queryOwn(root, selector);
+      if (el) return el;
+    }
+    return null;
+  }
+
+  function getPostArticles() {
+    const legacy = document.querySelectorAll(SELECTORS.postArticleLegacy);
+    const raw = legacy.length
+      ? Array.from(legacy)
+      : Array.from(document.querySelectorAll(SELECTORS.postArticle));
+    return raw.filter((el) => !isInsideEmbeddedPost(el, document.body));
+  }
+
+  function getCurrentStatusId() {
+    const match = location.pathname.match(/\/status\/(\d+)/);
+    return match ? match[1] : null;
+  }
+
+  function getStatusIdFromHref(href) {
+    if (!href) return null;
+    const match = href.match(/^\/([^/]+)\/status\/(\d+)(?:\/?$|\?)/);
+    return match ? { handle: match[1], id: match[2] } : null;
+  }
+
+  // Find the main (focal) post only, never a reply or quoted tweet
   function getMainPost() {
-    return document.querySelector('article[role="article"]');
+    const articles = getPostArticles();
+    if (!articles.length) return null;
+    const currentId = getCurrentStatusId();
+    if (currentId) {
+      const focal = articles.find((art) =>
+        queryOwnAll(art, SELECTORS.statusLink).some((a) => {
+          const parsed = getStatusIdFromHref(a.getAttribute("href"));
+          return parsed && parsed.id === currentId;
+        })
+      );
+      if (focal) return focal;
+    }
+    return articles[0];
   }
 
-  // Only the top-right tweet chrome (Grok / More). Never [role="group"] —
-  // that is the bottom engagement bar and caused a duplicate button.
-  // Prefer Grok's own flex cell so we sit beside Grok, not inside the More group.
-  function findInjectHost() {
+  function findGrokButton(mainPost) {
+    const primary = queryOwn(mainPost, SELECTORS.grokButtonPrimary);
+    if (primary) return primary;
+
+    const grokIcons = queryOwnAll(mainPost, SELECTORS.grokIcon);
+    for (const svg of grokIcons) {
+      const btn = svg.closest("button");
+      if (btn && mainPost.contains(btn) && !isInsideEmbeddedPost(btn, mainPost)) {
+        return btn;
+      }
+    }
+
+    return queryOwn(mainPost, SELECTORS.grokButtonLegacy);
+  }
+
+  // Locate where to insert the Xtract button in the main post's header action group:
+  // right after the Grok button's wrapper <span> (before More), or right before More
+  // if Grok is absent. Never inject into replies or the bottom [role="group"] bar.
+  function findInjectTarget() {
     const mainPost = getMainPost();
     if (!mainPost) return null;
-    const grokBtn = mainPost.querySelector('button[aria-label="Grok actions"]');
-    if (grokBtn?.parentElement) return grokBtn.parentElement;
-    const moreBtn =
-      mainPost.querySelector('button[aria-label="More"]') ||
-      mainPost.querySelector('[data-testid="caret"]');
-    if (moreBtn?.parentElement) return moreBtn.parentElement;
+
+    const grokBtn = findGrokButton(mainPost);
+    if (grokBtn && grokBtn.parentElement) {
+      if (
+        grokBtn.parentElement.tagName === "SPAN" &&
+        grokBtn.parentElement.parentElement
+      ) {
+        const wrapperSpan = grokBtn.parentElement;
+        return {
+          host: wrapperSpan.parentElement,
+          beforeNode: wrapperSpan.nextSibling,
+        };
+      }
+      return {
+        host: grokBtn.parentElement,
+        beforeNode: grokBtn.nextSibling,
+      };
+    }
+
+    const moreBtn = queryOwnFirst(mainPost, SELECTORS.moreButton);
+    if (moreBtn && moreBtn.parentElement) {
+      return {
+        host: moreBtn.parentElement,
+        beforeNode: moreBtn,
+      };
+    }
+
     return null;
   }
 
   function removeXtractButton(btn) {
-    const wrap = btn.closest(".xtract-replies-wrap") || btn.parentElement;
-    if (
-      wrap &&
-      wrap !== document.body &&
-      wrap.classList.contains("xtract-replies-wrap")
-    ) {
+    const wrap = btn.closest(`.${WRAP_CLASS}`);
+    if (wrap && wrap !== document.body) {
       wrap.remove();
     } else {
       btn.remove();
@@ -92,52 +276,37 @@
   }
 
   function pruneStrayButtons(keepHost) {
-    document.querySelectorAll(".xtract-replies-btn").forEach((btn) => {
+    document.querySelectorAll(`.${BUTTON_CLASS}`).forEach((btn) => {
       if (keepHost && keepHost.contains(btn)) return;
       removeXtractButton(btn);
     });
   }
 
-  // Inject our button next to Grok (or More menu if Grok is missing)
+  // Inject our button next to Grok (or before More if Grok is missing)
   function injectXtractButton() {
     if (dead || !isExtensionAlive()) {
       teardown();
       return;
     }
-    const host = findInjectHost();
-    if (!host) {
+    const target = findInjectTarget();
+    if (!target || !target.host) {
       pruneStrayButtons(null);
       return;
     }
+    const { host, beforeNode } = target;
     pruneStrayButtons(host);
-    if (host.querySelector(".xtract-replies-btn")) return;
-    // Dedicated wrapper so prune/teardown never removes Grok/More's cell.
+    if (host.querySelector(`.${BUTTON_CLASS}`)) return;
+
+    ensureStyles();
+
     const wrapper = document.createElement("div");
-    wrapper.className = "xtract-replies-wrap";
-    wrapper.style.display = "flex";
-    wrapper.style.alignItems = "center";
+    wrapper.className = WRAP_CLASS;
+
     const btn = document.createElement("button");
-    btn.className = "xtract-replies-btn";
+    btn.className = BUTTON_CLASS;
     btn.type = "button";
     btn.setAttribute("aria-label", "Xtract replies");
-    btn.style.padding = "0";
-    btn.style.display = "flex";
-    btn.style.alignItems = "center";
-    btn.style.justifyContent = "center";
-    btn.style.width = "34px";
-    btn.style.height = "34px";
-    btn.style.border = "none";
-    btn.style.background = "none";
-    btn.style.cursor = "pointer";
-    // hover
-    btn.style.transition = "all 0.3s";
-    btn.onmouseover = () => {
-      btn.style.transform = "scale(1.1)";
-    };
-    btn.onmouseout = () => {
-      btn.style.backgroundColor = "transparent";
-      btn.style.transform = "scale(1)";
-    };
+
     const img = document.createElement("img");
     try {
       img.src = chrome.runtime.getURL("assets/48.png");
@@ -145,12 +314,17 @@
       teardown();
       return;
     }
-    img.style.width = "24px";
-    img.style.height = "24px";
+    img.alt = "";
+
     btn.appendChild(img);
     btn.onclick = startExtraction;
     wrapper.appendChild(btn);
-    host.appendChild(wrapper);
+
+    if (beforeNode && beforeNode.parentElement === host) {
+      host.insertBefore(wrapper, beforeNode);
+    } else {
+      host.appendChild(wrapper);
+    }
   }
 
   function sleep(ms) {
@@ -162,7 +336,7 @@
   }
 
   function articleCount() {
-    return document.querySelectorAll('article[role="article"]').length;
+    return getPostArticles().length;
   }
 
   // X.com scrolls the window, not primaryColumn. Measuring that column's
@@ -178,175 +352,279 @@
     );
   }
 
-  // Extract reply data
+  function extractTextAndEmojis(node) {
+    let text = "";
+    if (node.nodeType === Node.TEXT_NODE) {
+      text = node.textContent;
+    } else if (node.nodeType === Node.ELEMENT_NODE) {
+      if (node.tagName.toLowerCase() === "img") {
+        text = node.getAttribute("alt") || "";
+      } else {
+        node.childNodes.forEach((child) => {
+          text += extractTextAndEmojis(child);
+        });
+      }
+    }
+    return text;
+  }
+
+  function snowflakeToIso(statusId) {
+    if (!statusId || !/^\d+$/.test(statusId)) return "N/A";
+    try {
+      const ms = Number((BigInt(statusId) >> 22n) + TWITTER_EPOCH_MS);
+      const date = new Date(ms);
+      return isNaN(date.getTime()) ? "N/A" : date.toISOString();
+    } catch (error) {
+      return "N/A";
+    }
+  }
+
+  function parseCount(raw) {
+    if (!raw) return 0;
+    const str = String(raw).trim();
+    const compact = str.match(/([\d.,]+)\s*([KMB])\b/i);
+    if (compact) {
+      const num = parseFloat(compact[1].replace(/,/g, ""));
+      if (!isNaN(num)) {
+        const unit = compact[2].toUpperCase();
+        const mult = unit === "K" ? 1e3 : unit === "M" ? 1e6 : 1e9;
+        return Math.round(num * mult);
+      }
+    }
+    const digits = str.match(/[\d,]+/);
+    if (!digits) return 0;
+    return parseInt(digits[0].replace(/,/g, ""), 10) || 0;
+  }
+
+  function extractCountFromElement(el) {
+    if (!el) return null;
+    const aria = el.getAttribute("aria-label") || "";
+    const ariaMatch = aria.match(/([\d,]+)\s*(?:repl|like|view)/i);
+    if (ariaMatch) {
+      return parseInt(ariaMatch[1].replace(/,/g, ""), 10) || 0;
+    }
+    const legacyCountEl = el.querySelector(SELECTORS.legacyCount);
+    if (legacyCountEl) {
+      return parseCount(legacyCountEl.textContent);
+    }
+    const text = (el.textContent || "").trim();
+    if (text) return parseCount(text);
+    return 0;
+  }
+
+  // Extract main post or reply data (supports both new and legacy X.com DOM)
   function extractReplyData(replyElement, isMainTweet = false) {
-    const tweetData = {};
+    const tweetData = {
+      postType: isMainTweet ? "Main Tweet" : "Reply",
+      source: "x",
+      username: "N/A",
+      handle: "N/A",
+      timestamp: "N/A",
+      tweetUrl: "N/A",
+      text: "N/A",
+      isRTL: false,
+      likes: 0,
+      replies: 0,
+      views: 0,
+    };
 
-    // Set reply type as Main Tweet or Reply
-    tweetData.postType = isMainTweet ? "Main Tweet" : "Reply";
-    tweetData.source = "x";
-
-    // Extract username
-    const usernameElement = replyElement.querySelector(
-      '[data-testid="User-Name"] a div[dir="ltr"] span'
-    );
-    if (usernameElement) {
-      tweetData.username = usernameElement.textContent.trim();
-    } else {
-      tweetData.username = "N/A";
-    }
-
-    // Extract timestamp and tweet URL
-    const timeLinkElement = replyElement.querySelector('a[role="link"] time');
-    if (timeLinkElement) {
-      tweetData.timestamp = timeLinkElement.getAttribute("datetime") || "N/A";
-      const linkElement = timeLinkElement.parentElement;
-      const href = linkElement.getAttribute("href");
-      tweetData.tweetUrl = href ? `https://x.com${href}` : "N/A";
-    } else {
-      tweetData.timestamp = "N/A";
-      tweetData.tweetUrl = "N/A";
-    }
-
-    // Extract handle from tweetUrl (primary method)
-    if (tweetData.tweetUrl && tweetData.tweetUrl !== "N/A") {
-      try {
-        const url = new URL(tweetData.tweetUrl);
-        const pathSegments = url.pathname.split("/");
-        const handleIndex = pathSegments.indexOf("status") - 1;
-        if (handleIndex >= 0 && pathSegments[handleIndex]) {
-          tweetData.handle = pathSegments[handleIndex];
+    // 1. Timestamp and tweet URL
+    let statusId = null;
+    const timeEl = queryOwn(replyElement, SELECTORS.timeLinkLegacy);
+    if (timeEl) {
+      tweetData.timestamp = timeEl.getAttribute("datetime") || "N/A";
+      const linkEl = timeEl.closest("a");
+      const href = linkEl?.getAttribute("href");
+      if (href) {
+        tweetData.tweetUrl = href.startsWith("http")
+          ? href
+          : `https://x.com${href.split("?")[0]}`;
+        const parsed = getStatusIdFromHref(href);
+        if (parsed) {
+          statusId = parsed.id;
+          tweetData.handle = parsed.handle;
         }
-      } catch (error) {}
-    }
+      }
+    } else {
+      const statusLinks = queryOwnAll(replyElement, SELECTORS.statusLink)
+        .map((a) => ({
+          el: a,
+          href: a.getAttribute("href") || "",
+          parsed: getStatusIdFromHref(a.getAttribute("href") || ""),
+        }))
+        .filter((item) => item.parsed);
 
-    // Fallback: Extract handle from [data-testid="User-Name"] link
-    if (!tweetData.handle || tweetData.handle === "N/A") {
-      const handleElement = replyElement.querySelector(
-        '[data-testid="User-Name"] a[href*="/"][role="link"] span'
-      );
-      if (handleElement) {
-        const handleText = handleElement.textContent.trim();
-        if (handleText.startsWith("@")) {
-          tweetData.handle = handleText.substring(1); // Remove the "@"
-        }
+      const bestLink =
+        statusLinks.find((item) => (item.el.id || "").endsWith("-time")) ||
+        statusLinks.find(
+          (item) => !/views/i.test((item.el.textContent || "").trim())
+        ) ||
+        statusLinks[0];
+
+      if (bestLink) {
+        statusId = bestLink.parsed.id;
+        tweetData.handle = bestLink.parsed.handle;
+        tweetData.tweetUrl = `https://x.com/${bestLink.parsed.handle}/status/${bestLink.parsed.id}`;
+        const iso = snowflakeToIso(statusId);
+        tweetData.timestamp =
+          iso !== "N/A" ? iso : (bestLink.el.textContent || "").trim() || "N/A";
       }
     }
 
-    // Final fallback: Extract handle from text content
+    // 2. Handle fallbacks
     if (!tweetData.handle || tweetData.handle === "N/A") {
-      const userNameContainer = replyElement.querySelector(
-        '[data-testid="User-Name"]'
+      if (tweetData.tweetUrl && tweetData.tweetUrl !== "N/A") {
+        try {
+          const url = new URL(tweetData.tweetUrl);
+          const segments = url.pathname.split("/");
+          const handleIdx = segments.indexOf("status") - 1;
+          if (handleIdx >= 0 && segments[handleIdx]) {
+            tweetData.handle = segments[handleIdx];
+          }
+        } catch (error) {}
+      }
+    }
+
+    if (!tweetData.handle || tweetData.handle === "N/A") {
+      const legacyHandleEl = queryOwn(
+        replyElement,
+        SELECTORS.userNameHandleLegacy
+      );
+      const legacyText = legacyHandleEl?.textContent?.trim() || "";
+      if (legacyText.startsWith("@")) {
+        tweetData.handle = legacyText.slice(1);
+      }
+    }
+
+    if (!tweetData.handle || tweetData.handle === "N/A") {
+      const profileLinks = queryOwnAll(replyElement, SELECTORS.profileLink);
+      const handleLink = profileLinks.find((a) => {
+        const href = a.getAttribute("href") || "";
+        const text = (a.textContent || "").trim();
+        return /^\/[^/]+$/.test(href) && text.startsWith("@");
+      });
+      if (handleLink) {
+        tweetData.handle = handleLink.textContent.trim().slice(1);
+      }
+    }
+
+    if (!tweetData.handle || tweetData.handle === "N/A") {
+      const userNameContainer = queryOwn(
+        replyElement,
+        SELECTORS.userNameLegacy
       );
       if (userNameContainer) {
-        const textContent = userNameContainer.textContent;
-        const handleMatch = textContent.match(/@(\w+)/);
+        const handleMatch = userNameContainer.textContent.match(/@(\w+)/);
         if (handleMatch && handleMatch[1]) {
           tweetData.handle = handleMatch[1];
-        } else {
-          tweetData.handle = "N/A";
         }
-      } else {
-        tweetData.handle = "N/A";
       }
     }
 
-    // Extract tweet text
-    const tweetTextElement = replyElement.querySelector(
-      '[data-testid="tweetText"]'
+    // 3. Username
+    const legacyUsernameEl = queryOwn(
+      replyElement,
+      SELECTORS.userNameDisplayLegacy
     );
-    if (tweetTextElement) {
-      // Function to recursively extract text and emojis from nodes
-      const extractTextAndEmojis = (node) => {
-        let text = "";
-        if (node.nodeType === Node.TEXT_NODE) {
-          // Text node: add its content directly
-          text = node.textContent;
-        } else if (node.nodeType === Node.ELEMENT_NODE) {
-          if (node.tagName.toLowerCase() === "img") {
-            // Image node (emoji): add its alt text
-            text = node.getAttribute("alt") || "";
-          } else {
-            // Other element nodes (e.g., <span>, <a>): recursively process children
-            node.childNodes.forEach((child) => {
-              text += extractTextAndEmojis(child);
-            });
-          }
-        }
-        return text;
-      };
+    if (legacyUsernameEl) {
+      tweetData.username = extractTextAndEmojis(legacyUsernameEl).trim() || "N/A";
+    } else {
+      const profileLinks = queryOwnAll(replyElement, SELECTORS.profileLink);
+      const targetHref =
+        tweetData.handle && tweetData.handle !== "N/A"
+          ? `/${tweetData.handle.toLowerCase()}`
+          : null;
+      const displayLink =
+        profileLinks.find((a) => {
+          const href = (a.getAttribute("href") || "").toLowerCase();
+          const text = extractTextAndEmojis(a).trim();
+          return (
+            text &&
+            !text.startsWith("@") &&
+            (targetHref ? href === targetHref : /^\/[^/]+$/.test(href))
+          );
+        }) ||
+        profileLinks.find((a) => {
+          const href = a.getAttribute("href") || "";
+          const text = extractTextAndEmojis(a).trim();
+          return /^\/[^/]+$/.test(href) && text && !text.startsWith("@");
+        });
 
-      // Build the text by iterating through child nodes
+      if (displayLink) {
+        tweetData.username = extractTextAndEmojis(displayLink).trim() || "N/A";
+      }
+    }
+
+    // 4. Tweet text & RTL detection
+    const tweetTextElement = queryOwnFirst(replyElement, SELECTORS.tweetText);
+    if (tweetTextElement) {
       let textContent = "";
       tweetTextElement.childNodes.forEach((node) => {
         textContent += extractTextAndEmojis(node);
       });
-
-      // Set the text, preserving all spaces (no trimming)
       tweetData.text = textContent || "N/A";
-
-      // Determine if the text is RTL
       const lang = tweetTextElement.getAttribute("lang") || "";
       const rtlLanguages = ["fa", "ar", "he", "ur"];
       tweetData.isRTL = rtlLanguages.includes(lang);
-    } else {
-      tweetData.text = "N/A";
     }
 
-    // Extract likes, replies, and views
-    const statsElements = replyElement.querySelectorAll(
-      '[data-testid="reply"], [data-testid="like"], [data-testid="unlike"]'
-    );
-    statsElements.forEach((element) => {
-      const countElement = element.querySelector(
-        '[data-testid="app-text-transition-container"] span'
-      );
-      const countText = countElement?.textContent.trim() || "0";
-      const count = parseInt(countText.replace(/[^0-9]/g, "")) || 0;
-
-      if (element.getAttribute("data-testid") === "reply") {
-        tweetData.replies = count;
-      } else if (
-        element.getAttribute("data-testid") === "like" ||
-        element.getAttribute("data-testid") === "unlike"
-      ) {
-        tweetData.likes = count;
+    // 5. Likes, replies, and views
+    // Primary (new + legacy): [role="group"] aria-label carries exact unrounded numbers
+    const statsContainer = queryOwn(replyElement, SELECTORS.statsGroup);
+    if (statsContainer) {
+      const ariaLabel = statsContainer.getAttribute("aria-label") || "";
+      const repliesMatch = ariaLabel.match(/([\d,]+)\s*repl(?:y|ies)/i);
+      const likesMatch = ariaLabel.match(/([\d,]+)\s*likes?/i);
+      const viewsMatch = ariaLabel.match(/([\d,]+)\s*views?/i);
+      if (repliesMatch) {
+        tweetData.replies =
+          parseInt(repliesMatch[1].replace(/,/g, ""), 10) || 0;
       }
-    });
-
-    // Extract views (main tweet has a different structure)
-    let views = 0;
-    const viewsElement = replyElement.querySelector(
-      '[data-testid="app-text-transition-container"]'
-    );
-    if (viewsElement) {
-      const viewsText = viewsElement.textContent.trim();
-      views = parseInt(viewsText.replace(/[^0-9]/g, "")) || 0;
-      const parentText = viewsElement.parentElement?.textContent || "";
-      if (parentText.toLowerCase().includes("views")) {
-        tweetData.views = views;
+      if (likesMatch) {
+        tweetData.likes = parseInt(likesMatch[1].replace(/,/g, ""), 10) || 0;
+      }
+      if (viewsMatch) {
+        tweetData.views = parseInt(viewsMatch[1].replace(/,/g, ""), 10) || 0;
       }
     }
 
-    // Fallback for views: Check the aria-label of the stats container
+    // Per-button engagement fallbacks (new data-engagement-action + legacy data-testid)
+    if (!tweetData.replies) {
+      const replyBtn = queryOwnFirst(replyElement, SELECTORS.engagementReply);
+      const count = extractCountFromElement(replyBtn);
+      if (count != null) tweetData.replies = count;
+    }
+
+    if (!tweetData.likes) {
+      const likeBtn = queryOwnFirst(replyElement, SELECTORS.engagementLike);
+      const count = extractCountFromElement(likeBtn);
+      if (count != null) tweetData.likes = count;
+    }
+
     if (!tweetData.views) {
-      const statsContainer = replyElement.querySelector('[role="group"]');
-      if (statsContainer) {
-        const ariaLabel = statsContainer.getAttribute("aria-label") || "";
-        const viewsMatch = ariaLabel.match(/(\d+)\s*views/i);
-        if (viewsMatch && viewsMatch[1]) {
-          tweetData.views = parseInt(viewsMatch[1]) || 0;
-        } else {
-          tweetData.views = 0;
-        }
-      } else {
-        tweetData.views = 0;
+      const viewsBtn = queryOwnFirst(replyElement, SELECTORS.engagementViews);
+      const count = extractCountFromElement(viewsBtn);
+      if (count != null) tweetData.views = count;
+    }
+
+    if (!tweetData.views) {
+      const viewsLink = queryOwnAll(replyElement, SELECTORS.statusLink).find(
+        (a) => /views/i.test(a.textContent || "")
+      );
+      if (viewsLink) {
+        tweetData.views = parseCount(viewsLink.textContent);
       }
     }
 
-    // Ensure default values for missing stats
-    tweetData.likes = tweetData.likes || 0;
-    tweetData.replies = tweetData.replies || 0;
+    if (!tweetData.views) {
+      const viewsElement = queryOwn(replyElement, SELECTORS.legacyViews);
+      if (viewsElement) {
+        const parentText = viewsElement.parentElement?.textContent || "";
+        if (parentText.toLowerCase().includes("views")) {
+          tweetData.views = parseCount(viewsElement.textContent);
+        }
+      }
+    }
 
     return tweetData;
   }
@@ -356,8 +634,8 @@
   function getCellOffset(el) {
     if (!el) return Number.POSITIVE_INFINITY;
     const cell =
-      el.closest?.('[data-testid="cellInnerDiv"]') ||
-      (el.matches?.('[data-testid="cellInnerDiv"]') ? el : null);
+      el.closest?.(SELECTORS.cell) ||
+      (el.matches?.(SELECTORS.cell) ? el : null);
     const target = cell || el;
     const style = target.getAttribute?.("style") || "";
     const match = style.match(/translateY\(([-\d.]+)px\)/);
@@ -366,9 +644,7 @@
   }
 
   function findDiscoverMoreCell() {
-    return Array.from(
-      document.querySelectorAll('div[data-testid="cellInnerDiv"]')
-    ).find((el) => {
+    return Array.from(document.querySelectorAll(SELECTORS.cell)).find((el) => {
       const text = (el.innerText || el.textContent || "").trim();
       return (
         text.includes("Discover more") ||
@@ -416,7 +692,6 @@
       // Open toolbar popup in the same turn as the click (user gesture).
       sendRuntimeMessage({ action: "openPopup" });
 
-      // Initialize arrays to store replies and their DOM elements
       let repliesWithElements = [];
       let moreReplies = true;
       let scrollAttempts = 0;
@@ -427,13 +702,15 @@
       const seenUrls = new Set();
 
       // Get main post to exclude it from replies and extract its data
-      const mainPost = document.querySelector('article[role="article"]');
+      const mainPost = getMainPost();
       let mainTweetData = {};
       let mainTweetUrl = null;
       if (mainPost) {
         mainTweetData = extractReplyData(mainPost, true);
         mainTweetUrl = mainTweetData.tweetUrl;
-        if (mainTweetUrl) seenUrls.add(mainTweetUrl);
+        if (mainTweetUrl && mainTweetUrl !== "N/A") {
+          seenUrls.add(mainTweetUrl);
+        }
       }
       // Send initial loading state with main tweet data
       sendRuntimeMessage({
@@ -443,15 +720,19 @@
         status: "loading",
       });
 
-      // Handle "Show additional replies" sections
+      // Handle "Show additional replies" / "Show more replies" sections
       async function expandHiddenReplies() {
         const label =
           /show (additional )?replies|show more replies|show probable spam/i;
         const clickables = Array.from(
-          document.querySelectorAll(
-            'button, div[role="button"], article[role="article"]'
-          )
+          document.querySelectorAll(SELECTORS.clickable)
         ).filter((el) => {
+          if (
+            el.tagName === "ARTICLE" &&
+            queryOwn(el, SELECTORS.statusLink)
+          ) {
+            return false;
+          }
           const text = (el.innerText || el.textContent || "").trim();
           return text.length < 80 && label.test(text);
         });
@@ -477,9 +758,7 @@
           : null;
         if (discoverCell) hitDiscoverMore = true;
 
-        const replyElements = Array.from(
-          document.querySelectorAll('article[role="article"]')
-        ).filter((el) => {
+        const replyElements = getPostArticles().filter((el) => {
           if (el === mainPost) return false;
           if (isPastDiscoverMore(el, discoverOffset)) return false;
           const showText = el.textContent.toLowerCase();
@@ -526,17 +805,16 @@
           stagnantRounds++;
           moreReplies = stagnantRounds < maxStagnantRounds;
         }
-        if (!isLoading) break; // Exit if loading is stopped
+        if (!isLoading) break;
       }
 
       if (dead) return;
 
       repliesWithElements = dropRepliesPastDiscoverMore(repliesWithElements);
-      let finalReplies = repliesWithElements
+      const finalReplies = repliesWithElements
         .map((r) => r.data)
         .filter((reply) => reply.tweetUrl !== mainTweetUrl);
 
-      // If stopped, send the stopped state with collected replies
       if (!isLoading) {
         sendRuntimeMessage({
           action: "sendReplies",
@@ -544,7 +822,7 @@
           mainTweet: mainTweetData,
           status: "stopped",
         });
-        return; // Exit the function
+        return;
       }
 
       sendRuntimeMessage({
@@ -569,14 +847,11 @@
     }
   }
 
-  // Observe DOM for navigation/changes
+  // Observe DOM for SPA navigation and rerenders
   observer = new MutationObserver(() => {
     injectXtractButton();
   });
 
-  // Start observing
-  const targetNode =
-    document.querySelector('div[data-testid="primaryColumn"]') || document.body;
-  observer.observe(targetNode, { childList: true, subtree: true });
+  observer.observe(document.body, { childList: true, subtree: true });
   injectXtractButton();
 })();

@@ -6,29 +6,31 @@ alwaysApply: true
 
 # X.com DOM Extraction Guardrails
 
-`main.js` scrapes tweet details and replies directly from X.com's DOM.
+`main.js` scrapes tweet details and replies directly from X.com's DOM. All selectors live in the single `SELECTORS` object at the top of `main.js` (new-design selectors first, legacy fallbacks preserved).
 
 ## Selectors & DOM Traversal
 
-1. **Main Post Identification**:
-   - Target main post container using `article[role="article"]`.
-   - Inject Xtract into Grok’s own flex cell (`button[aria-label="Grok actions"]` → `parentElement`), appended after Grok — not into the outer header row or the More/`[data-testid="caret"]` group.
-   - Fallback only to More’s cell when Grok is absent.
-   - Never inject next to the bottom engagement `[role="group"]` (causes a duplicate button under the tweet).
-   - Wrap the button in `.xtract-replies-wrap` so prune/teardown never removes Grok/More’s cell.
-   - Prune any `.xtract-replies-btn` that is not in the chosen host.
-2. **Reply Metadata Extraction**:
-   - Username: `[data-testid="User-Name"] a div[dir="ltr"] span`
-   - Handle: `[data-testid="User-Name"] a[href^="/"]`
-   - Text content: `[data-testid="tweetText"]`
-   - Timestamp / Post URL: `time` element parent link `a[href*="/status/"]`
+1. **Main Post Identification & Button Injection**:
+   - Target top-level post containers using `article[role="article"]` (legacy) or `article` (new design), excluding nested quoted tweets inside `[data-slot="embedded-tweet-frame"]` or another `article`.
+   - Identify the focal (main) post by matching its non-embedded `a[href*="/status/"]` ID against `location.pathname` (fallback: first top-level article). Never inject into replies.
+   - Find the Grok button via `button[aria-label="Explain this post"]`, then `svg[data-icon="icon-logo-grok"]` closest `button`, then legacy `button[aria-label="Grok actions"]`. Insert `.xtract-replies-wrap` right after Grok's wrapper `<span>` (before `More`), or right after Grok in legacy layouts.
+   - Fallback anchor when Grok is absent: `button[data-slot="xds-menu-trigger"][aria-label="More"]`, then `button[aria-label="More"]`, then legacy `[data-testid="caret"]` (inserted immediately before `More`).
+   - Do not use Tailwind utility classes as selectors; style `.xtract-replies-btn` with injected CSS (`#xtract-replies-style`: 32x32, `border-radius: 9999px`, 16px icon, `-8px 0` vertical margin).
+   - Never inject next to the bottom engagement `[role="group"]`.
+   - Wrap the button in `.xtract-replies-wrap` and prune any `.xtract-replies-btn` outside the active host.
+2. **Reply Metadata Extraction** (exclude embedded `[data-slot="embedded-tweet-frame"]` / nested `article` descendants):
+   - Permalink & Timestamp: legacy `a[role="link"] time` / `a time[datetime]`; new design `a[href*="/status/"]` with UTC timestamp decoded from the status Snowflake ID.
+   - Handle: from `/status/` permalink, then legacy `[data-testid="User-Name"]`, then `@handle` profile link `a[href^="/"]`.
+   - Username: legacy `[data-testid="User-Name"] a div[dir="ltr"] span`, or author profile link `a[href="/<handle>"]` whose text does not start with `@`.
+   - Text content: `[data-testid="tweetText"]`, fallback `div[lang][dir="auto"]` / `div[lang]`.
+   - Engagement stats: `[role="group"]` `aria-label` (unrounded counts), fallback `[data-engagement-action="reply"|"like"|"generic"] button`, legacy `[data-testid="reply"|"like"|"unlike"]`, and `[data-testid="app-text-transition-container"]`.
 3. **Infinite Scroll & Load Detection**:
    - Scroll the page scroller (`document.scrollingElement` / `window`), not `primaryColumn` via `scrollIntoView`.
-   - Treat growth in `scrollHeight` or `article[role="article"]` count as progress; require a few stagnant rounds before stopping.
-   - Observe DOM changes under `div[data-testid="primaryColumn"]` for button reinjection.
-   - Maintain a set of extracted post IDs/URLs to prevent duplicate reply entries.
-   - Stop at the `cellInnerDiv` containing "Discover more" / "Sourced from across X". Compare cells via their `translateY(...)` offset (X virtualizes with absolute positioning); do not use `getBoundingClientRect() + scrollY` alone.
+   - Treat growth in `scrollHeight` or top-level post article count as progress; require a few stagnant rounds before stopping.
+   - Observe DOM changes under `document.body` so SPA navigation never detaches the observer.
+   - Maintain a set of extracted post URLs to prevent duplicate reply entries.
+   - Stop at the timeline cell (`div[data-testid="cellInnerDiv"]` or `main ul > li`) containing "Discover more" / "Sourced from across X". Compare cells via `translateY(...)` offset when present, falling back to `getBoundingClientRect().top + window.scrollY`.
 
 ## Dynamic Page Changes
 
-- X.com is an SPA. On route change, re-check `button[aria-label="Grok actions"]` and verify if the Xtract button (`.xtract-replies-btn`) is present before re-injecting.
+- X.com is an SPA. On route change, re-check the focal post's Grok / More anchors and verify `.xtract-replies-btn` is present before re-injecting.

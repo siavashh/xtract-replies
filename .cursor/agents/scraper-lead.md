@@ -7,7 +7,7 @@
 
 ## Directives
 
-- Keep selectors robust against X.com CSS class obfuscation by targeting stable attributes (`data-testid`, `dir="ltr"`, `aria-label`).
+- Keep selectors centralized in `SELECTORS` at the top of `main.js` and robust against X.com utility-class churn by targeting stable attributes (`aria-label`, `data-slot`, `data-icon`, `data-engagement-action`, `lang`/`dir`, `/status/` hrefs, and legacy `data-testid` fallbacks).
 - Scroll the window/`document.scrollingElement` to load replies; do not rely on `primaryColumn.scrollIntoView`.
 - Ensure duplicate prevention sets prevent duplicate reply extraction during continuous scrolling.
 - Handle quote tweets, nested replies, media links, and timestamps accurately.
