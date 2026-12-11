@@ -1,4 +1,4 @@
-# Chrome Web Store listing copy — Xtract Replies 1.3.0
+# Chrome Web Store listing copy - Xtract Replies 1.3.1
 
 Use these blocks in the Developer Dashboard. Keep the short description under 132 characters.
 
@@ -12,9 +12,9 @@ Extract X.com replies and Instagram comments (beta). Export CSV/HTML locally. Pr
 
 ## Detailed description
 
-Xtract Replies extracts replies from public X.com (Twitter) posts and comments from Instagram posts — and exports them as CSV or HTML, entirely in your browser.
+Xtract Replies extracts replies from public X.com (Twitter) posts and comments from Instagram posts, and exports them as CSV or HTML entirely in your browser.
 
-Built by Miraxle for researchers, journalists, marketers, and anyone who needs clean conversation data without leaving the page.
+Built by Miraxle for exporting clean conversation data without leaving the page.
 
 Open source: https://github.com/siavashh/xtract-replies
 
@@ -54,10 +54,6 @@ SAMPLE USE CASES
 • Archiving important threads and comment threads
 • Structured exports for dashboards or notebooks
 
-WHO IT’S FOR
-
-Researchers, journalists, marketers, analysts, developers, and power users who work with X and Instagram conversations.
-
 PRIVACY & PERMISSIONS
 
 • Local processing only — extracted data is not sent to Xtract/Miraxle servers.
@@ -87,6 +83,11 @@ CONTACT
 • GitHub issues / PRs: https://github.com/siavashh/xtract-replies
 
 ---
+
+## What’s new in 1.3.1
+
+• Support X.com's new design (button placement next to Grok and updated reply extraction)
+• Centralized X selectors for faster maintenance
 
 ## What’s new in 1.3.0
 
